@@ -40,17 +40,16 @@ proxies:
           port: 8080
           type: HTTP
 
-      # Host-based chaining — all traffic to this host (including HTTPS
-      # CONNECT tunnels) is routed through the upstream proxy.
-      # No path needed: matches purely by hostname.
+      # Allow HTTPS CONNECT to this host on port 443 through the upstream proxy.
       - host: example.local
+        connectPorts: [443]
         upstreamProxy:
           host: internal-proxy.external
           port: 8080
           type: HTTP
 
-      # Host + path chaining — HTTPS CONNECT tunnels to this host also
-      # use the upstream proxy automatically (path is only for HTTP routing).
+      # Use a host and path to route ordinary HTTP requests.
+      # Add a separate rule without a path to allow CONNECT for this host.
       - host: stg.devdomain.co.jp
         path: /
         target: http://stg.devdomain.co.jp

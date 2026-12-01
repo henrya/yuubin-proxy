@@ -3,6 +3,10 @@ package com.yuubin.proxy.entity;
 import com.yuubin.proxy.core.constants.LoadBalancingType;
 import com.yuubin.proxy.core.proxy.impl.http.rules.RuleRuntime;
 import org.junit.jupiter.api.Test;
+import org.yaml.snakeyaml.LoaderOptions;
+import org.yaml.snakeyaml.Yaml;
+import org.yaml.snakeyaml.constructor.Constructor;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -46,6 +50,36 @@ class RuleTest {
         assertThat(rule.getHealthCheckInterval()).isEqualTo(5000);
         assertThat(rule.getHealthCheckTimeout()).isEqualTo(2000);
         assertThat(rule.getUpstreamProxy()).isEqualTo(upstream);
+    }
+
+    @Test
+    void testConnectPortsConfiguration() {
+        Rule rule = new Rule();
+        Rule defaults = new Rule();
+        List<Integer> ports = new ArrayList<>(List.of(443, 8443));
+
+        assertThat(rule.getConnectPorts()).isEmpty();
+        rule.setConnectPorts(ports);
+        ports.clear();
+
+        assertThat(rule.getConnectPorts()).containsExactly(443, 8443);
+        assertThat(rule).isNotEqualTo(defaults);
+        assertThatThrownBy(() -> rule.setConnectPorts(List.of(0))).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> rule.setConnectPorts(List.of(65536))).isInstanceOf(IllegalArgumentException.class);
+        assertThat(rule.getConnectPorts()).containsExactly(443, 8443);
+
+        rule.setConnectPorts(null);
+        assertThat(rule).isEqualTo(defaults);
+    }
+
+    @Test
+    void testConnectPortsLoadFromYaml() {
+        Yaml yaml = new Yaml(new Constructor(Rule.class, new LoaderOptions()));
+        Rule rule = yaml.load("""
+                host: service.example
+                connectPorts: [443, 8443]
+                """);
+        assertThat(rule.getConnectPorts()).containsExactly(443, 8443);
     }
 
     @Test

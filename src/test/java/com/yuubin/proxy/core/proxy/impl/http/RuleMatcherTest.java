@@ -67,19 +67,26 @@ class RuleMatcherTest {
     }
 
     @Test
-    void match_connectTunnel_ignoresPath() {
-        Rule hostRule = new Rule();
-        hostRule.setHost("secure.com");
+    void matchConnect_requiresExactHostAndPortOnAHostOnlyRule() {
+        Rule wildcard = new Rule();
+        wildcard.setConnectPorts(List.of(443));
 
-        Rule hostAndPathRule = new Rule();
-        hostAndPathRule.setHost("secure.com");
-        hostAndPathRule.setPath("/extra");
+        Rule httpOnly = new Rule();
+        httpOnly.setHost("service.example");
+        httpOnly.setPath("/api");
+        httpOnly.setConnectPorts(List.of(443));
 
-        List<Rule> rules = List.of(hostRule, hostAndPathRule);
+        Rule noConnectPorts = new Rule();
+        noConnectPorts.setHost("service.example");
 
-        // Submitting null path indicates CONNECT tunnel.
-        // hostRule takes precedence because the comparison favors host-only when paths
-        // are ignored.
-        assertThat(RuleMatcher.match(rules, "secure.com", null)).isEqualTo(hostRule);
+        Rule tunnelRule = new Rule();
+        tunnelRule.setHost("service.example");
+        tunnelRule.setConnectPorts(List.of(8443));
+
+        List<Rule> rules = List.of(wildcard, httpOnly, noConnectPorts, tunnelRule);
+
+        assertThat(RuleMatcher.matchConnect(rules, "SERVICE.EXAMPLE", 8443)).isSameAs(tunnelRule);
+        assertThat(RuleMatcher.matchConnect(rules, "service.example", 443)).isNull();
+        assertThat(RuleMatcher.matchConnect(rules, "other.example", 8443)).isNull();
     }
 }
