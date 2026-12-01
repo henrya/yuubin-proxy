@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       max_age_hours:
-        description: Delete superseded artifacts older than this many hours
+        description: Delete expired artifacts older than this many hours
         required: false
         default: '48'
 
@@ -27,6 +27,8 @@ jobs:
     steps:
       - uses: actions/github-script@v9
         with:
+          retries: 3
+          retry-exempt-status-codes: 400,401,404,422
           script: |
             const maxAgeHours = Number(process.env.MAX_ARTIFACT_AGE_HOURS);
             if (!Number.isFinite(maxAgeHours) || maxAgeHours < 1) {
@@ -44,36 +46,25 @@ jobs:
             );
 
             const cutoff = Date.now() - maxAgeHours * 60 * 60 * 1000;
-            const newestArtifactNames = new Set();
-            const candidates = [];
-
-            for (const artifact of [...artifacts].sort(
-              (left, right) => Date.parse(right.created_at) - Date.parse(left.created_at)
-            )) {
-              if (!newestArtifactNames.has(artifact.name)) {
-                newestArtifactNames.add(artifact.name);
-                core.info(`Keeping newest ${artifact.name} (${artifact.id})`);
-                continue;
+            // Keep each artifact available until its configured retention period ends.
+            const candidates = artifacts.filter(artifact => {
+              if (artifact.expired !== true) {
+                return false;
               }
-
               const createdAt = Date.parse(artifact.created_at);
               if (!Number.isFinite(createdAt)) {
                 core.warning(`Skipping ${artifact.name} (${artifact.id}): invalid creation time`);
-                continue;
+                return false;
               }
-              if (createdAt < cutoff) {
-                candidates.push(artifact);
-              }
-            }
+              return createdAt < cutoff;
+            });
 
-            core.info(
-              `Found ${candidates.length} superseded artifacts older than ${maxAgeHours} hours`
-            );
+            core.info(`Found ${candidates.length} expired artifacts older than ${maxAgeHours} hours`);
 
             const runStatuses = new Map();
-            async function isCompletedRun(runId) {
+            async function getRunStatus(runId) {
               if (!runId) {
-                return false;
+                return null;
               }
               if (!runStatuses.has(runId)) {
                 try {
@@ -82,20 +73,27 @@ jobs:
                     repo: context.repo.repo,
                     run_id: runId
                   });
-                  runStatuses.set(runId, response.data.status);
+                  runStatuses.set(runId, response.data.status ?? null);
                 } catch (error) {
                   core.warning(`Could not inspect workflow run ${runId}: ${error.message}`);
-                  runStatuses.set(runId, 'unknown');
+                  runStatuses.set(runId, null);
                 }
               }
-              return runStatuses.get(runId) === 'completed';
+              return runStatuses.get(runId);
             }
 
             let deleted = 0;
+            let unverified = 0;
             let failed = 0;
             let reclaimedBytes = 0;
             for (const artifact of candidates) {
-              if (!await isCompletedRun(artifact.workflow_run?.id)) {
+              const runStatus = await getRunStatus(artifact.workflow_run?.id);
+              if (!runStatus) {
+                unverified++;
+                core.warning(`Skipping ${artifact.name} (${artifact.id}): could not verify the producing run`);
+                continue;
+              }
+              if (runStatus !== 'completed') {
                 core.info(`Skipping ${artifact.name} (${artifact.id}): run is not completed`);
                 continue;
               }
@@ -125,6 +123,8 @@ jobs:
             core.info(
               `Deleted ${deleted}/${candidates.length} artifacts and reclaimed ${reclaimedMiB} MiB`
             );
-            if (failed > 0) {
-              core.setFailed(`Failed to delete ${failed} artifacts`);
+            if (unverified > 0 || failed > 0) {
+              core.setFailed(
+                `Cleanup incomplete. Could not verify ${unverified} artifacts. Failed to delete ${failed} artifacts.`
+              );
             }
