@@ -5,8 +5,8 @@ on:
   pull_request:
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.run_attempt == '1' && github.ref || format('retry-{0}-{1}', github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.run_attempt == '1' }}
 
 jobs:
   test:

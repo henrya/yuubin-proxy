@@ -87,6 +87,7 @@ jobs:
             mv target/yuubin-proxy target/yuubin-proxy-${{ matrix.os }}
           fi
 
+      # Publish-only reruns reuse these binaries for the repository retention window.
       - name: Upload Binary
         uses: actions/upload-artifact@v7
         with:
@@ -94,7 +95,6 @@ jobs:
           path: |
             target/yuubin-proxy-${{ matrix.os }}
             target/yuubin-proxy-${{ matrix.os }}.exe
-          retention-days: 1
 
   # Create the GitHub Release, attaching both fat JARs and native binaries
   release-github:
