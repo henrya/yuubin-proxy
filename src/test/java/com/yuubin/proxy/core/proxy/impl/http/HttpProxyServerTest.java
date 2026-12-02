@@ -3,9 +3,11 @@ package com.yuubin.proxy.core.proxy.impl.http;
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.client.WireMock;
 import com.yuubin.proxy.config.ProxyServerConfig;
+import com.yuubin.proxy.config.UpstreamProxyConfig;
 import com.yuubin.proxy.config.YuubinProperties;
 import com.yuubin.proxy.core.services.AuthService;
 import com.yuubin.proxy.core.services.LoggingService;
+import com.yuubin.proxy.core.utils.IoUtils;
 import com.yuubin.proxy.entity.Rule;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -16,6 +18,10 @@ import org.mockito.Mockito;
 
 import java.io.*;
 import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.*;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
@@ -109,6 +115,109 @@ class HttpProxyServerTest {
                 assertThat(in.readLine()).contains("200 Connection Established");
             }
         });
+    }
+
+    @Test
+    void proxy_requiresAnAllowedConnectDestination() throws IOException {
+        Rule rule = new Rule();
+        rule.setHost("localhost");
+        rule.setConnectPorts(List.of(targetPort));
+        config.setRules(List.of(rule));
+
+        int otherPort = targetPort == 65535 ? 65534 : targetPort + 1;
+        assertThat(connectStatus("localhost:" + otherPort)).contains("403 Forbidden");
+        assertThat(connectStatus("127.0.0.1:" + targetPort)).contains("403 Forbidden");
+        assertThat(connectStatus("localhost:" + targetPort)).contains("200 Connection Established");
+    }
+
+    @Test
+    void proxy_requiresAuthenticationForAnAllowedConnectDestination() throws IOException {
+        Rule rule = new Rule();
+        rule.setHost("localhost");
+        rule.setConnectPorts(List.of(targetPort));
+        config.setRules(List.of(rule));
+        config.setAuthEnabled(true);
+
+        assertThat(connectStatus("localhost:" + targetPort)).contains("407 Proxy Authentication Required");
+    }
+
+    @Test
+    void proxy_enforcesTheRouteRateLimitForConnect() throws IOException {
+        Rule rule = new Rule();
+        rule.setHost("localhost");
+        rule.setConnectPorts(List.of(targetPort));
+        rule.setRateLimit(0.0001);
+        rule.setBurst(1);
+        config.setRules(List.of(rule));
+
+        assertThat(connectStatus("localhost:" + targetPort)).contains("200 Connection Established");
+        assertThat(connectStatus("localhost:" + targetPort)).contains("429 Too Many Requests");
+    }
+
+    @Test
+    void proxy_rejectsInvalidConnectAuthorities() throws IOException {
+        for (String authority : List.of("localhost", "localhost:", "localhost:0", "localhost:65536",
+                "[::1]:", "localhost:443/test")) {
+            assertThat(connectStatus(authority)).as(authority).contains("400 Bad Request");
+        }
+    }
+
+    @Test
+    void proxy_chainsAnAllowedIpv6ConnectToTheRuleUpstream() throws Exception {
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor();
+                var upstream = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            upstream.setSoTimeout(5000);
+
+            UpstreamProxyConfig upstreamConfig = new UpstreamProxyConfig();
+            upstreamConfig.setHost(upstream.getInetAddress().getHostAddress());
+            upstreamConfig.setPort(upstream.getLocalPort());
+            upstreamConfig.setType("HTTP");
+
+            Rule rule = new Rule();
+            rule.setHost("[::1]");
+            rule.setConnectPorts(List.of(443));
+            rule.setUpstreamProxy(upstreamConfig);
+            config.setRules(List.of(rule));
+
+            var handshake = executor.submit(() -> {
+                try (Socket socket = upstream.accept()) {
+                    socket.setSoTimeout(5000);
+                    InputStream in = socket.getInputStream();
+                    assertThat(IoUtils.readLine(in)).isEqualTo("CONNECT [::1]:443 HTTP/1.1");
+                    assertThat(IoUtils.readLine(in)).isEqualTo("Host: [::1]:443");
+                    assertThat(IoUtils.readLine(in)).isEmpty();
+                    socket.getOutputStream().write("HTTP/1.1 200 Connection Established\r\n\r\n"
+                            .getBytes(StandardCharsets.US_ASCII));
+                    socket.getOutputStream().write(in.read());
+                }
+                return null;
+            });
+
+            try (Socket socket = new Socket("localhost", proxyPort)) {
+                socket.setSoTimeout(5000);
+                sendConnect(socket, "[::1]:443");
+                InputStream in = socket.getInputStream();
+                assertThat(IoUtils.readLine(in)).contains("200 Connection Established");
+                assertThat(IoUtils.readLine(in)).isEmpty();
+
+                socket.getOutputStream().write('A');
+                assertThat(in.read()).isEqualTo('A');
+            }
+            handshake.get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    private String connectStatus(String authority) throws IOException {
+        try (Socket socket = new Socket("localhost", proxyPort)) {
+            socket.setSoTimeout(5000);
+            sendConnect(socket, authority);
+            return IoUtils.readLine(socket.getInputStream());
+        }
+    }
+
+    private void sendConnect(Socket socket, String authority) throws IOException {
+        String request = "CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\n\r\n";
+        socket.getOutputStream().write(request.getBytes(StandardCharsets.US_ASCII));
     }
 
     @Test

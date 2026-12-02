@@ -20,7 +20,7 @@ This folder contains documentation for various configuration scenarios. The YAML
 
 ## 5. Proxy Chaining (Upstream)
 **File:** [examples/proxy-chaining-upstream.yml](examples/proxy-chaining-upstream.yml)  
-**Description:** Useful in corporate environments where outbound requests must be routed through a parent proxy. Demonstrates both server-level chaining (all traffic) and rule-level chaining (per-path and per-host). Includes host-based rules that also apply to HTTPS CONNECT tunnels.
+**Description:** Useful in corporate environments where outbound requests must be routed through a parent proxy. Demonstrates both server-level chaining (all traffic) and rule-level chaining (per-path and per-host). Includes a host-based rule that permits HTTPS CONNECT on a listed port.
 
 ## 6. Advanced Logging
 **File:** [examples/logging-advanced.yml](examples/logging-advanced.yml)  

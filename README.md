@@ -111,6 +111,22 @@ logging:
   maxHistory: 30                 # Max number of rotated logs to keep before purging
 ```
 
+### CONNECT destination rules
+
+A listener with routing rules permits CONNECT only when a rule lists the requested `host` and port. Put the port in `connectPorts` on a rule with no `path`. Use brackets around IPv6 literals, such as `"[::1]"`. Port values must be between 1 and 65535.
+
+```yaml
+rules:
+  - host: api.example.com
+    connectPorts: [443]
+    rateLimit: 10
+    burst: 20
+```
+
+CONNECT uses the first matching rule and shares its rate limit with ordinary HTTP requests on that rule. The proxy tunnels to the requested host and port through the rule's upstream proxy, if set. Otherwise, it uses the listener's upstream setting or a direct connection. Specify a `target` or `targets` on the rule if it also needs to forward ordinary HTTP requests.
+
+When upgrading an existing listener with routing rules, add `connectPorts` to each host rule that should permit tunnels. A listener without routing rules continues to support forward-proxy CONNECT. Every CONNECT request must specify a port.
+
 ### Kubernetes Integration
 If needed, for cloud-native deployments, Yuubin Proxy supports loading user credentials from a mounted directory (e.g., a **Kubernetes ConfigMap** or **Secret**):
 1. Create a ConfigMap where each key is a username and each value is the password.

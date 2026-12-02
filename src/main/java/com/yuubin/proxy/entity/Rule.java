@@ -22,6 +22,9 @@ public class Rule {
     /** The path prefix to match (e.g., /api). */
     private String path;
 
+    /** Destination ports permitted for CONNECT on this host. */
+    private List<Integer> connectPorts = List.of();
+
     /** The target URL to forward requests to. */
     private String target;
 
@@ -100,6 +103,28 @@ public class Rule {
      */
     public void setPath(String path) {
         this.path = path;
+    }
+
+    /**
+     * The ports this rule permits for CONNECT.
+     *
+     * @return The immutable list of ports. An empty list permits no tunnels.
+     */
+    public List<Integer> getConnectPorts() {
+        return connectPorts;
+    }
+
+    /**
+     * Sets the permitted CONNECT destination ports.
+     *
+     * @param connectPorts The ports this rule permits for its host.
+     */
+    public void setConnectPorts(List<Integer> connectPorts) {
+        List<Integer> ports = connectPorts == null ? List.of() : new ArrayList<>(connectPorts);
+        if (ports.stream().anyMatch(port -> port == null || port < 1 || port > 65535)) {
+            throw new IllegalArgumentException("CONNECT ports must be integers from 1 to 65535");
+        }
+        this.connectPorts = List.copyOf(ports);
     }
 
     /**
@@ -347,6 +372,7 @@ public class Rule {
                 loadBalancing == rule.loadBalancing &&
                 Objects.equals(host, rule.host) &&
                 Objects.equals(path, rule.path) &&
+                Objects.equals(connectPorts, rule.connectPorts) &&
                 Objects.equals(target, rule.target) &&
                 Objects.equals(targets, rule.targets) &&
                 Objects.equals(healthCheckPath, rule.healthCheckPath) &&
@@ -357,7 +383,7 @@ public class Rule {
 
     @Override
     public int hashCode() {
-        return Objects.hash(host, path, target, targets, headers, reverse, rateLimit, burst,
+        return Objects.hash(host, path, connectPorts, target, targets, headers, reverse, rateLimit, burst,
                 loadBalancing, healthCheckPath, healthCheckInterval, healthCheckTimeout, customLoadBalancer,
                 upstreamProxy);
     }

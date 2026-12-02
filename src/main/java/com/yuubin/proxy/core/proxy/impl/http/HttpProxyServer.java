@@ -66,6 +66,8 @@ public class HttpProxyServer extends AbstractProxyServer {
     private static final int LARGE_BODY_THRESHOLD = 64 * 1024;
 
     // HTTP status codes used internally.
+    private static final int HTTP_BAD_REQUEST = 400;
+    private static final int HTTP_FORBIDDEN = 403;
     private static final int HTTP_NOT_FOUND = 404;
     private static final int HTTP_TOO_MANY_REQUESTS = 429;
     private static final int HTTP_INTERNAL_ERROR = 500;
@@ -318,7 +320,7 @@ public class HttpProxyServer extends AbstractProxyServer {
             InputStream in = new BufferedInputStream(s.getInputStream());
             OutputStream out = s.getOutputStream();
 
-            while (!s.isClosed() && processNextRequest(s, in, out, remoteAddr)) {
+            while (!s.isClosed() && processNextRequest(in, out, remoteAddr)) {
                 // Loop continues as long as client is connected and request is processed
             }
         } catch (ProtocolException e) {
@@ -402,30 +404,35 @@ public class HttpProxyServer extends AbstractProxyServer {
     /**
      * Establishes a TCP tunnel for HTTPS CONNECT requests.
      */
-    private void handleConnect(Socket client, OutputStream clientOut, String firstLine) throws IOException {
-        String[] parts = firstLine.split(" ");
-        String authority = parts[1];
-        String host = authority;
-        int port = 443;
-        if (authority.contains(":")) {
-            String[] hp = authority.split(":");
-            host = hp[0];
-            port = Integer.parseInt(hp[1]);
+    private void handleConnect(InputStream clientIn, OutputStream clientOut, RequestContext context)
+            throws IOException {
+        URI destination = context.getUri();
+        String authority = destination.getRawAuthority();
+        List<Rule> rules = config.getRules();
+        UpstreamProxyConfig upstream = config.getUpstreamProxy();
+        if (rules != null && !rules.isEmpty()) {
+            Rule rule = RuleMatcher.matchConnect(rules, destination.getHost(), destination.getPort());
+            if (rule == null) {
+                writeErrorResponse(clientOut, HTTP_FORBIDDEN, "Forbidden");
+                return;
+            }
+            if (!checkRateLimit(getRuntimeFor(rule), context.getRemoteAddr(), clientOut)) {
+                return;
+            }
+            UpstreamProxyConfig ruleUpstream = rule.getUpstreamProxy();
+            if (ruleUpstream != null) {
+                upstream = ruleUpstream;
+            }
         }
 
-        // Resolve rule-level upstream proxy for CONNECT tunnels
-        Rule rule = RuleMatcher.match(config.getRules(), host, null);
-        UpstreamProxyConfig upstream = rule != null && rule.getUpstreamProxy() != null
-                ? rule.getUpstreamProxy()
-                : config.getUpstreamProxy();
-
-        try (Socket target = connectToTarget(host, port, upstream)) {
+        try (Socket target = connectToTarget(destination.getHost(), destination.getPort(), upstream)) {
             target.setTcpNoDelay(true);
             clientOut.write(("HTTP/1.1 200 Connection Established\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
             clientOut.flush();
 
             accessLog.info("HTTPS Tunnel: {}", authority);
-            IoUtils.relay(client, target, executor, bytesSent, bytesReceived);
+            IoUtils.relay(clientIn, clientOut, target.getInputStream(), target.getOutputStream(), executor,
+                    bytesSent, bytesReceived);
         } catch (IOException e) {
             accessLog.warn("Failed to establish HTTPS tunnel to {}: {}", authority, e.getMessage());
             try {
@@ -503,8 +510,7 @@ public class HttpProxyServer extends AbstractProxyServer {
         }
 
         RuleRuntime runtime = getRuntimeFor(rule);
-        if (!runtime.allowRequest(context.getRemoteAddr())) {
-            writeErrorResponse(clientOut, HTTP_TOO_MANY_REQUESTS, "Too Many Requests");
+        if (!checkRateLimit(runtime, context.getRemoteAddr(), clientOut)) {
             return null;
         }
 
@@ -515,6 +521,14 @@ public class HttpProxyServer extends AbstractProxyServer {
         }
 
         return buildRuleTargetUrl(uri, rule, targetBase, clientOut);
+    }
+
+    private boolean checkRateLimit(RuleRuntime runtime, String remoteAddr, OutputStream clientOut) throws IOException {
+        if (runtime.allowRequest(remoteAddr)) {
+            return true;
+        }
+        writeErrorResponse(clientOut, HTTP_TOO_MANY_REQUESTS, "Too Many Requests");
+        return false;
     }
 
     private String resolveFallbackUrl(URI uri, OutputStream clientOut) throws IOException {
@@ -864,7 +878,7 @@ public class HttpProxyServer extends AbstractProxyServer {
         }
     }
 
-    private boolean processNextRequest(Socket client, InputStream in, OutputStream out, String remoteAddr)
+    private boolean processNextRequest(InputStream in, OutputStream out, String remoteAddr)
             throws IOException {
         String firstLine = readRequestLine(in, remoteAddr);
         if (firstLine == null) {
@@ -888,9 +902,10 @@ public class HttpProxyServer extends AbstractProxyServer {
         String method = parts[0];
         String urlStr = parts[1];
 
-        URI uri = parseUri(method, urlStr, headers, out);
+        boolean connect = "CONNECT".equalsIgnoreCase(method);
+        URI uri = connect ? parseConnectAuthority(urlStr, out) : parseUri(urlStr, headers, out);
         if (uri == null) {
-            return true;
+            return !connect;
         }
 
         RequestContext context = new RequestContext(method, uri, headers, remoteAddr);
@@ -899,8 +914,8 @@ public class HttpProxyServer extends AbstractProxyServer {
             return true;
         }
 
-        if ("CONNECT".equalsIgnoreCase(method)) {
-            handleConnect(client, out, firstLine);
+        if (connect) {
+            handleConnect(in, out, context);
             return false;
         }
 
@@ -953,11 +968,23 @@ public class HttpProxyServer extends AbstractProxyServer {
         }
     }
 
-    private URI parseUri(String method, String urlStr, Map<String, String> headers, OutputStream out) {
+    private URI parseConnectAuthority(String authority, OutputStream out) throws IOException {
         try {
-            if ("CONNECT".equalsIgnoreCase(method)) {
-                return new URI("https://" + urlStr);
+            URI uri = new URI("https://" + authority).parseServerAuthority();
+            if (uri.getHost() != null && uri.getPort() >= 1 && uri.getPort() <= 65535
+                    && uri.getRawUserInfo() == null && uri.getRawPath().isEmpty()
+                    && uri.getRawQuery() == null && uri.getRawFragment() == null) {
+                return uri;
             }
+        } catch (URISyntaxException ignored) {
+            // Reject request targets that are not valid authorities.
+        }
+        writeErrorResponse(out, HTTP_BAD_REQUEST, "Bad Request");
+        return null;
+    }
+
+    private URI parseUri(String urlStr, Map<String, String> headers, OutputStream out) {
+        try {
             URI uri = new URI(urlStr);
             if (!uri.isAbsolute()) {
                 String host = headers.get(HeaderConstants.HOST.getValue());

@@ -120,7 +120,7 @@ Yuubin Proxy is a lightweight, high-performance multi-protocol proxy server impl
 - **HTTP/HTTPS (`HttpProxyServer`)**:
     - Uses a **Filter Chain** (Authentication, Logging).
     - Implements a custom **Rule-based Router** supporting host and path matching.
-    - **HTTPS CONNECT** tunneling respects host-based routing rules, automatically applying per-host upstream proxies.
+    - When a listener has routing rules, **HTTPS CONNECT** requires a matching `host` and `connectPorts` entry on a rule with no path. The proxy applies that rule's rate limit and upstream selection before opening the tunnel.
     - Supports **WebSocket** tunneling.
     - Rejects duplicate security-sensitive headers (e.g., `Proxy-Authorization`) to prevent injection attacks.
 - **SOCKS (`Socks4ProxyServer`, `Socks5ProxyServer`)**:

@@ -5,12 +5,15 @@ import com.yuubin.proxy.core.exceptions.ConfigException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -132,9 +135,10 @@ class UpstreamConnectorTest {
                 });
     }
 
-    @Test
-    void testSocks5Connect() throws Exception {
-        executor.submit(() -> {
+    @ParameterizedTest
+    @CsvSource({ "target, 3", "[::1], 4" })
+    void testSocks5Connect(String target, int addressType) throws Exception {
+        var handshake = executor.submit(() -> {
             try (Socket s = server.accept();
                     DataInputStream in = new DataInputStream(s.getInputStream());
                     DataOutputStream out = new DataOutputStream(s.getOutputStream())) {
@@ -152,11 +156,13 @@ class UpstreamConnectorTest {
                 assertThat(in.readByte()).isEqualTo((byte) 5);
                 assertThat(in.readByte()).isEqualTo((byte) 1);
                 assertThat(in.readByte()).isEqualTo((byte) 0);
-                assertThat(in.readByte()).isEqualTo((byte) 3); // Domain
-                int hostLen = in.readByte();
-                byte[] host = new byte[hostLen];
-                in.readFully(host);
-                assertThat(new String(host, StandardCharsets.UTF_8)).isEqualTo("target");
+                assertThat(in.readUnsignedByte()).isEqualTo(addressType);
+                if (addressType == 3) {
+                    byte[] host = in.readNBytes(in.readUnsignedByte());
+                    assertThat(new String(host, StandardCharsets.UTF_8)).isEqualTo(target);
+                } else {
+                    assertThat(in.readNBytes(16)).isEqualTo(InetAddress.getByName(target).getAddress());
+                }
                 assertThat(in.readShort()).isEqualTo((short) 80);
 
                 out.writeByte(5);
@@ -176,9 +182,10 @@ class UpstreamConnectorTest {
         config.setPort(port);
         config.setType("SOCKS5");
 
-        try (Socket s = UpstreamConnector.connect("target", 80, config, 1000)) {
+        try (Socket s = UpstreamConnector.connect(target, 80, config, 1000)) {
             assertThat(s.isConnected()).isTrue();
         }
+        handshake.get(5, java.util.concurrent.TimeUnit.SECONDS);
     }
 
     @Test

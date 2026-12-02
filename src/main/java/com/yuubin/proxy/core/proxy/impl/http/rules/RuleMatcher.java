@@ -18,16 +18,9 @@ public final class RuleMatcher {
      * Rules with a specified host and path take precedence over host-only rules.
      * Matches the path exactly or as a prefix followed by a slash.
      *
-     * <p>
-     * When {@code path} is {@code null} (CONNECT tunnels), matching is based
-     * solely on the host — the rule's path is ignored because CONNECT requests
-     * have no HTTP path. Among host matches, host-only rules are preferred
-     * over rules that also specify a path.
-     * </p>
-     *
      * @param rules The list of available rules.
      * @param host  The requested host.
-     * @param path  The request path (may be null for CONNECT tunnels).
+     * @param path  The request path.
      * @return The matching rule, or null if no match is found.
      */
     public static Rule match(List<Rule> rules, String host, String path) {
@@ -40,23 +33,33 @@ public final class RuleMatcher {
                 .orElse(null);
     }
 
+    /**
+     * Finds the first rule that explicitly permits a CONNECT destination.
+     * Rules that specify a path apply to ordinary HTTP requests.
+     */
+    public static Rule matchConnect(List<Rule> rules, String host, int port) {
+        if (rules == null) {
+            return null;
+        }
+        return rules.stream()
+                .filter(rule -> host.equalsIgnoreCase(rule.getHost()))
+                .filter(rule -> rule.getPath() == null || rule.getPath().isEmpty())
+                .filter(rule -> rule.getConnectPorts().contains(port))
+                .findFirst()
+                .orElse(null);
+    }
+
     private static boolean isRuleMatch(Rule r, String host, String path) {
         // Host check (if specified)
         if (r.getHost() != null && !r.getHost().isEmpty() && !r.getHost().equalsIgnoreCase(host)) {
             return false;
         }
-        if (path == null && r.getPath() != null && !r.getPath().isEmpty()) {
-            return false;
-        }
-
-        // CONNECT tunnels have no path — match on host alone
-        if (path == null) {
-            return true;
-        }
-        // Path check
         String rulePath = r.getPath();
         if (rulePath == null || rulePath.isEmpty()) {
             return true;
+        }
+        if (path == null) {
+            return false;
         }
         if (rulePath.equals(path)) {
             return true;

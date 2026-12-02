@@ -5,6 +5,7 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -122,14 +123,23 @@ public class UpstreamConnector {
             throw new IOException("Upstream SOCKS5 proxy requires authentication (not supported)");
         }
 
-        // Request: CONNECT, Domain name
+        // Request: CONNECT
         out.writeByte(5);
         out.writeByte(1);
         out.writeByte(0);
-        byte[] hostBytes = host.getBytes(StandardCharsets.UTF_8);
-        out.writeByte(3);
-        out.writeByte(hostBytes.length);
-        out.write(hostBytes);
+        if (host.indexOf(':') >= 0) {
+            byte[] address = InetAddress.getByName(host).getAddress();
+            out.writeByte(address.length == 16 ? 4 : 1);
+            out.write(address);
+        } else {
+            byte[] hostBytes = host.getBytes(StandardCharsets.UTF_8);
+            if (hostBytes.length > 255) {
+                throw new IOException("SOCKS5 destination name is too long");
+            }
+            out.writeByte(3);
+            out.writeByte(hostBytes.length);
+            out.write(hostBytes);
+        }
         out.writeShort(port);
         out.flush();
 
